@@ -203,6 +203,11 @@ func PostHook(c *gin.Context) {
 		return
 	}
 
+	if pipelineFromForge.BranchDeleted {
+		cancelPipelinesOfDeletedBranch(c, _forge, _store, repo, user, pipelineFromForge)
+		return
+	}
+
 	//
 	// 5. Check if pull requests are allowed for this repo
 	//

@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"go.woodpecker-ci.org/woodpecker/v3/server/forge/github/fixtures"
 	"go.woodpecker-ci.org/woodpecker/v3/server/forge/types"
@@ -78,6 +79,31 @@ func TestParseHook(t *testing.T) {
 		assert.Nil(t, r)
 		assert.Nil(t, b)
 		assert.NoError(t, err)
+		assert.Nil(t, p)
+	})
+	t.Run("report the branch of a push hook that deletes a branch", func(t *testing.T) {
+		req := testHookRequest([]byte(fixtures.HookPushBranchDeleted), hookPush)
+		p, r, b, cc, pc, err := parseHook(req, false)
+		assert.NoError(t, err)
+		assert.Empty(t, pc)
+		assert.Empty(t, cc)
+		assert.Nil(t, p)
+		require.NotNil(t, r)
+		require.NotNil(t, b)
+		assert.Equal(t, model.ForgeRemoteID("179344069"), r.ForgeRemoteID)
+		assert.True(t, b.BranchDeleted)
+		assert.Equal(t, "gh-readonly-queue/main/pr-42-366701fde727cb7a9e7f21eb88264f59f6f9b89c", b.Branch)
+		assert.Equal(t, "366701fde727cb7a9e7f21eb88264f59f6f9b89c", b.Commit)
+		assert.Empty(t, b.Event)
+	})
+	t.Run("skip push hook that deletes a tag", func(t *testing.T) {
+		req := testHookRequest([]byte(fixtures.HookPushTagDeleted), hookPush)
+		p, r, b, cc, pc, err := parseHook(req, false)
+		assert.NoError(t, err)
+		assert.Empty(t, pc)
+		assert.Empty(t, cc)
+		assert.Nil(t, r)
+		assert.Nil(t, b)
 		assert.Nil(t, p)
 	})
 	t.Run("push hook", func(t *testing.T) {

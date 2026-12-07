@@ -58,6 +58,7 @@ type Pipeline struct {
 	FromFork             bool                    `json:"from_fork,omitempty"         xorm:"from_fork"`
 	SelectedWorkflow     string                  `json:"selected_workflow,omitempty" xorm:"selected_workflow"` // only run this workflow and its hard dependencies
 	Version              string                  `json:"version"                     xorm:"'version'"`
+	BranchDeleted        bool                    `json:"-"                           xorm:"-"`
 
 	// Ongoing Work: https://github.com/woodpecker-ci/woodpecker/pull/4626
 	// // New
@@ -147,4 +148,5 @@ type CancelInfo struct {
 	CanceledByUser string `json:"canceled_by_user,omitempty"`
 	SupersededBy   int64  `json:"superseded_by,omitempty"`
 	CanceledByStep string `json:"canceled_by_step,omitempty"`
+	BranchDeleted  bool   `json:"branch_deleted,omitempty"`
 } //	@name	CancelInfo

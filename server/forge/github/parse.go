@@ -104,8 +104,17 @@ func parseHookPayload(webhookType string, raw []byte, merge bool) (_ *github.Pul
 // parsePushHook parses a push hook and returns the Repo and Pipeline details.
 // If the commit type is unsupported nil values are returned.
 func parsePushHook(hook *github.PushEvent) (_ *model.Repo, _ *model.Pipeline, curr, prev string) {
-	if hook.Deleted != nil && *hook.Deleted {
-		return nil, nil, "", ""
+	if hook.GetDeleted() {
+		branch, isBranch := strings.CutPrefix(hook.GetRef(), "refs/heads/")
+		if !isBranch {
+			return nil, nil, "", ""
+		}
+		return convertRepoHook(hook.GetRepo()), &model.Pipeline{
+			Commit:        hook.GetBefore(),
+			Ref:           hook.GetRef(),
+			Branch:        branch,
+			BranchDeleted: true,
+		}, "", ""
 	}
 
 	pipeline := &model.Pipeline{

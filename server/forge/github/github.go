@@ -705,6 +705,17 @@ func (c *client) Hook(ctx context.Context, r *http.Request, _ string) (*model.Re
 		return nil, nil, err
 	}
 
+	if pipeline != nil && pipeline.BranchDeleted {
+		onBaseBranch, err := c.commitOfDeletedBranchIsOnBaseBranch(ctx, repo, pipeline)
+		if err != nil {
+			return nil, nil, err
+		}
+		if onBaseBranch {
+			return nil, nil, &forge_types.ErrIgnoreEvent{Event: string(model.EventPush), Reason: "the commit of the deleted branch is on its base branch"}
+		}
+		return repo, pipeline, nil
+	}
+
 	if pipeline != nil {
 		switch pipeline.Event { //nolint:gocritic // ignore lint issue as this will get more cases later
 		case model.EventRelease:

@@ -53,6 +53,10 @@ func start(ctx context.Context, forge forge.Forge, store store.Store, activePipe
 
 	updatePipelineStatusOnForge(ctx, forge, activePipeline, repo, user)
 
+	if createdBeforeBranchDeletion(repo, activePipeline) {
+		return cancelStartedForDeletedBranch(ctx, forge, store, repo, user, activePipeline)
+	}
+
 	return activePipeline, nil
 }
 

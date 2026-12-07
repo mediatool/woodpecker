@@ -318,7 +318,8 @@
       "cancel_info": {
         "superseded_by": "Superseded by #{pipelineId}",
         "canceled_by_user": "Canceled by {user}",
-        "canceled_by_step": "Canceled due to {step}"
+        "canceled_by_step": "Canceled due to {step}",
+        "branch_deleted": "Canceled because its branch was deleted"
       },
       "debug": {
         "title": "Debug",

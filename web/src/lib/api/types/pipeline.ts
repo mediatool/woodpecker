@@ -11,6 +11,7 @@ export interface CancelInfo {
   canceled_by_user: string;
   canceled_by_step: string;
   superseded_by: number;
+  branch_deleted: boolean;
 }
 
 // A pipeline for a repository.

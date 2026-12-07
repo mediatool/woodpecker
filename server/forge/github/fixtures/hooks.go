@@ -29,6 +29,17 @@ var HookPush string
 //go:embed HookPushForced.json
 var HookPushForced string
 
+// HookPushBranchDeleted is a sample push hook GitHub sends when a branch is
+// deleted, here the temporary branch of a merge queue entry.
+//
+//go:embed HookPushBranchDeleted.json
+var HookPushBranchDeleted string
+
+// HookPushTagDeleted is a sample push hook GitHub sends when a tag is deleted.
+//
+//go:embed HookPushTagDeleted.json
+var HookPushTagDeleted string
+
 // HookPushDeleted is a sample push hook that is marked as deleted, and is expected to be ignored.
 const HookPushDeleted = `
 {

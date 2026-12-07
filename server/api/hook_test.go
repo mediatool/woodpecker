@@ -15,11 +15,13 @@
 package api_test
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -31,6 +33,7 @@ import (
 	forge_mocks "go.woodpecker-ci.org/woodpecker/v3/server/forge/mocks"
 	"go.woodpecker-ci.org/woodpecker/v3/server/forge/types"
 	"go.woodpecker-ci.org/woodpecker/v3/server/model"
+	scheduler_mocks "go.woodpecker-ci.org/woodpecker/v3/server/scheduler/mocks"
 	config_service_mocks "go.woodpecker-ci.org/woodpecker/v3/server/services/config/mocks"
 	manager_mocks "go.woodpecker-ci.org/woodpecker/v3/server/services/mocks"
 	"go.woodpecker-ci.org/woodpecker/v3/server/services/permissions"
@@ -109,6 +112,168 @@ func TestHook(t *testing.T) {
 
 	assert.Equal(t, http.StatusNoContent, c.Writer.Status())
 	assert.Equal(t, "true", w.Header().Get("Pipeline-Filtered"))
+}
+
+func TestHookCancelsPipelinesOfDeletedBranch(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldManager := server.Config.Services.Manager
+	oldScheduler := server.Config.Services.Scheduler
+	t.Cleanup(func() {
+		server.Config.Services.Manager = oldManager
+		server.Config.Services.Scheduler = oldScheduler
+	})
+
+	const branch = "gh-readonly-queue/main/pr-42-366701fde727cb7a9e7f21eb88264f59f6f9b89c"
+	const commit = "366701fde727cb7a9e7f21eb88264f59f6f9b89c"
+	_manager := manager_mocks.NewMockManager(t)
+	_forge := forge_mocks.NewMockForge(t)
+	_store := store_mocks.NewMockStore(t)
+	_scheduler := scheduler_mocks.NewMockScheduler(t)
+	server.Config.Services.Manager = _manager
+	server.Config.Services.Scheduler = _scheduler
+	user := &model.User{ID: 123}
+	repo := &model.Repo{
+		ID:                           1,
+		ForgeID:                      1,
+		ForgeRemoteID:                "123",
+		IsActive:                     true,
+		UserID:                       user.ID,
+		WebhookSecret:                "repo-secret",
+		CancelPreviousPipelineEvents: []model.WebhookEvent{model.EventPush},
+	}
+	running := &model.Pipeline{ID: 20, Number: 10, Status: model.StatusRunning, Event: model.EventPush, Branch: branch, Commit: commit}
+
+	_store.On("GetRepoForgeID", int64(1), model.ForgeRemoteID("123")).Return(repo, nil)
+	_manager.On("ForgeFromRepo", repo).Return(_forge, nil)
+	_forge.On("Hook", mock.Anything, mock.Anything, "repo-secret").Return(repo, &model.Pipeline{Branch: branch, Commit: commit, BranchDeleted: true}, nil)
+	_store.On("GetUser", user.ID).Return(user, nil)
+	_store.On("UpdateRepo", repo).Return(nil)
+	_store.On("GetActivePipelineList", repo).Return([]*model.Pipeline{running}, nil).Once()
+	_store.On("WorkflowGetTree", mock.Anything).Return([]*model.Workflow{}, nil)
+	_scheduler.On("CancelWorkflows", mock.Anything, mock.Anything).Return(nil)
+	_scheduler.On("PublishPipelineEvent", mock.Anything, repo, mock.Anything).Return(nil)
+	_store.On("UpdatePipeline", mock.MatchedBy(func(p *model.Pipeline) bool {
+		return p.ID == running.ID && p.Status == model.StatusCanceled
+	})).Return(nil).Once()
+
+	hookToken := token.New(token.HookToken)
+	hookToken.Set("repo-forge-remote-id", "123")
+	hookToken.Set("forge-id", "1")
+	signedToken, err := hookToken.Sign("repo-secret")
+	require.NoError(t, err)
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Set("store", _store)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/hook", nil)
+	c.Request.Header.Set("Authorization", "Bearer "+signedToken)
+
+	api.PostHook(c)
+
+	assert.Equal(t, http.StatusNoContent, c.Writer.Status())
+}
+
+func TestHookOfDeletedBranchAnswersBeforeSlowCancelFinishes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldManager := server.Config.Services.Manager
+	oldSyncTimeout := server.Config.Server.WebhookSyncTimeout
+	t.Cleanup(func() {
+		server.Config.Services.Manager = oldManager
+		server.Config.Server.WebhookSyncTimeout = oldSyncTimeout
+	})
+
+	_manager := manager_mocks.NewMockManager(t)
+	_forge := forge_mocks.NewMockForge(t)
+	_store := store_mocks.NewMockStore(t)
+	server.Config.Services.Manager = _manager
+	server.Config.Server.WebhookSyncTimeout = time.Millisecond
+	user := &model.User{ID: 123}
+	repo := &model.Repo{
+		ID:                           1,
+		ForgeID:                      1,
+		ForgeRemoteID:                "123",
+		IsActive:                     true,
+		UserID:                       user.ID,
+		WebhookSecret:                "repo-secret",
+		CancelPreviousPipelineEvents: []model.WebhookEvent{model.EventPush},
+	}
+
+	answered := make(chan struct{})
+	canceled := make(chan struct{})
+	_store.On("GetRepoForgeID", int64(1), model.ForgeRemoteID("123")).Return(repo, nil)
+	_manager.On("ForgeFromRepo", repo).Return(_forge, nil)
+	_forge.On("Hook", mock.Anything, mock.Anything, "repo-secret").Return(repo, &model.Pipeline{Branch: "slow-cancel", Commit: "366701fde727cb7a9e7f21eb88264f59f6f9b89c", BranchDeleted: true}, nil)
+	_store.On("GetUser", user.ID).Return(user, nil)
+	_store.On("UpdateRepo", repo).Return(nil)
+	_store.On("GetActivePipelineList", repo).Run(func(mock.Arguments) {
+		select {
+		case <-answered:
+		case <-time.After(5 * time.Second):
+		}
+		close(canceled)
+	}).Return([]*model.Pipeline{}, nil).Once()
+
+	hookToken := token.New(token.HookToken)
+	hookToken.Set("repo-forge-remote-id", "123")
+	hookToken.Set("forge-id", "1")
+	signedToken, err := hookToken.Sign("repo-secret")
+	require.NoError(t, err)
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Set("store", _store)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/hook", nil)
+	c.Request.Header.Set("Authorization", "Bearer "+signedToken)
+
+	api.PostHook(c)
+	close(answered)
+
+	assert.Equal(t, http.StatusAccepted, c.Writer.Status())
+	<-canceled
+}
+
+func TestHookOfDeletedBranchReportsFailedCancel(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldManager := server.Config.Services.Manager
+	t.Cleanup(func() { server.Config.Services.Manager = oldManager })
+
+	_manager := manager_mocks.NewMockManager(t)
+	_forge := forge_mocks.NewMockForge(t)
+	_store := store_mocks.NewMockStore(t)
+	server.Config.Services.Manager = _manager
+	user := &model.User{ID: 123}
+	repo := &model.Repo{
+		ID:                           1,
+		ForgeID:                      1,
+		ForgeRemoteID:                "123",
+		IsActive:                     true,
+		UserID:                       user.ID,
+		WebhookSecret:                "repo-secret",
+		CancelPreviousPipelineEvents: []model.WebhookEvent{model.EventPush},
+	}
+
+	_store.On("GetRepoForgeID", int64(1), model.ForgeRemoteID("123")).Return(repo, nil)
+	_manager.On("ForgeFromRepo", repo).Return(_forge, nil)
+	_forge.On("Hook", mock.Anything, mock.Anything, "repo-secret").Return(repo, &model.Pipeline{Branch: "failed-cancel", Commit: "366701fde727cb7a9e7f21eb88264f59f6f9b89c", BranchDeleted: true}, nil)
+	_store.On("GetUser", user.ID).Return(user, nil)
+	_store.On("UpdateRepo", repo).Return(nil)
+	_store.On("GetActivePipelineList", repo).Return(nil, errors.New("store is down")).Once()
+
+	hookToken := token.New(token.HookToken)
+	hookToken.Set("repo-forge-remote-id", "123")
+	hookToken.Set("forge-id", "1")
+	signedToken, err := hookToken.Sign("repo-secret")
+	require.NoError(t, err)
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Set("store", _store)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/hook", nil)
+	c.Request.Header.Set("Authorization", "Bearer "+signedToken)
+
+	api.PostHook(c)
+
+	assert.Equal(t, http.StatusInternalServerError, c.Writer.Status())
 }
 
 func TestHookRejectsInvalidSignature(t *testing.T) {
